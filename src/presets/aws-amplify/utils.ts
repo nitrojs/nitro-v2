@@ -44,7 +44,7 @@ export async function writeAmplifyFiles(nitro: Nitro) {
       target: {
         kind: "Static",
         cacheControl:
-          publicAsset.maxAge > 0
+          publicAsset.maxAge && publicAsset.maxAge > 0
             ? `public, max-age=${publicAsset.maxAge}, immutable`
             : undefined,
       },
