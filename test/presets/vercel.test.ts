@@ -211,13 +211,6 @@ describe("nitro:preset:vercel", async () => {
                 "status": 307,
               },
               {
-                "continue": true,
-                "headers": {
-                  "cache-control": "public,max-age=31536000,immutable",
-                },
-                "src": "^/build/(.*)$",
-              },
-              {
                 "handle": "filesystem",
               },
               {
@@ -1129,6 +1122,65 @@ describe("nitro:preset:vercel:observability", async () => {
       "[name]/files/[...path].func",
       "[org]/[name].func",
     ]);
+  });
+});
+
+describe("nitro:preset:vercel:public-asset-cache-control", async () => {
+  // Own output dir, as other describe blocks rebuild into the shared one
+  const outDir = resolve(
+    getPresetTmpDir("vercel-public-asset-cache-control"),
+    ".output"
+  );
+  const assetDir = resolve(fixtureDir, "public/build");
+  await setupTest("vercel", {
+    config: {
+      preset: "vercel",
+      output: { dir: outDir },
+      publicAssets: [
+        { dir: assetDir, baseURL: "asset-ttl", maxAge: 60 },
+        { dir: assetDir, baseURL: "asset-no-cache", maxAge: 0 },
+        { dir: assetDir, baseURL: "asset-default" },
+        { dir: assetDir, baseURL: "asset-route-rule" },
+      ],
+      routeRules: {
+        "/asset-route-rule/**": { headers: { "cache-control": "no-cache" } },
+      },
+    },
+  });
+  const config = JSON.parse(
+    await fsp.readFile(resolve(outDir, "config.json"), "utf8")
+  );
+  const filesystemIndex = config.routes.findIndex(
+    (route: { handle?: string }) => route.handle === "filesystem"
+  );
+  const cacheControlFor = (path: string) =>
+    config.routes
+      .slice(0, filesystemIndex)
+      .filter((route: { src?: string }) => route.src?.includes(path))
+      .map(
+        (route: { headers?: Record<string, string> }) =>
+          route.headers?.["cache-control"]
+      )
+      .filter(Boolean);
+
+  it("uses the directory maxAge", () => {
+    expect(cacheControlFor("asset-ttl")).toEqual([
+      "public, max-age=60, immutable",
+    ]);
+  });
+
+  it("does not cache a directory with maxAge: 0", () => {
+    expect(cacheControlFor("asset-no-cache")).toEqual([]);
+  });
+
+  it("defaults a directory without maxAge to one year", () => {
+    expect(cacheControlFor("asset-default")).toEqual([
+      "public, max-age=31536000, immutable",
+    ]);
+  });
+
+  it("keeps a cache-control route rule for the directory", () => {
+    expect(cacheControlFor("asset-route-rule")).toEqual(["no-cache"]);
   });
 });
 

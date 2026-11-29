@@ -316,7 +316,13 @@ export interface AppConfig {
 export interface PublicAssetDir {
   baseURL?: string;
   fallthrough?: boolean;
-  maxAge: number;
+  /**
+   * `Cache-Control` max-age value in seconds.
+   *
+   * Left `undefined` when unset, which some presets (such as Vercel) treat
+   * differently from an explicit `0`.
+   */
+  maxAge?: number;
   dir: string;
 }
 

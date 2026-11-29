@@ -42,6 +42,8 @@ const INDEX_FILE_RE = /(^|\/)index(\.html)?$/;
 
 const SURROUNDING_SLASH_RE = /^\/+|\/+$/g;
 
+const DEFAULT_PUBLIC_ASSET_MAX_AGE = 31_536_000; // 1 year
+
 const PARAM_SEGMENT_RE = /^:\w+$/;
 
 // Whole-segment `:name?` or `:name(.*)`
@@ -183,6 +185,7 @@ function generateBuildConfig(nitro: Nitro, o11Routes?: ObservabilityRoute[]) {
 
   const publicAssetRoutes = getPublicAssetRoutes(nitro.options.publicAssets, {
     baseURL: nitro.options.baseURL,
+    routeRules: nitro.options.routeRules,
   });
 
   const config = defu(nitro.options.vercel?.config, <VercelBuildConfigV3>{
@@ -249,13 +252,15 @@ function generateBuildConfig(nitro: Nitro, o11Routes?: ObservabilityRoute[]) {
           ]
         : []),
       // Public asset rules
-      ...publicAssetRoutes.map(({ src }) => ({
-        src,
-        headers: {
-          "cache-control": "public,max-age=31536000,immutable",
-        },
-        continue: true,
-      })),
+      ...publicAssetRoutes
+        .filter((route) => route.cacheControl)
+        .map(({ src, cacheControl }) => ({
+          src,
+          headers: {
+            "cache-control": cacheControl!,
+          },
+          continue: true,
+        })),
       { handle: "filesystem" },
       ...publicAssetRoutes.map(({ src }) => ({
         src,
@@ -335,15 +340,24 @@ function generateBuildConfig(nitro: Nitro, o11Routes?: ObservabilityRoute[]) {
  */
 export function getPublicAssetRoutes(
   publicAssets: PublicAssetDir[],
-  opts: { baseURL: string }
-): { src: string }[] {
+  opts: { baseURL: string; routeRules: Record<string, NitroRouteRules> }
+): { src: string; cacheControl?: string }[] {
   return publicAssets.flatMap((asset) => {
     const assetBase = asset.baseURL || "/";
     if (asset.fallthrough || assetBase === "/") {
       return [];
     }
+    const maxAge = asset.maxAge ?? DEFAULT_PUBLIC_ASSET_MAX_AGE;
     const base = withTrailingSlash(joinURL(opts.baseURL, assetBase));
-    return [{ src: `^${escapeRegExp(base)}(.*)$` }];
+    return [
+      {
+        src: `^${escapeRegExp(base)}(.*)$`,
+        cacheControl:
+          maxAge > 0 && !hasCacheControl(opts.routeRules[`${assetBase}/**`])
+            ? `public, max-age=${maxAge}, immutable`
+            : undefined,
+      },
+    ];
   });
 }
 
@@ -763,4 +777,10 @@ async function writePrerenderConfig(
 
 function escapeRegExp(string: string): string {
   return string.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+}
+
+function hasCacheControl(routeRules: NitroRouteRules | undefined): boolean {
+  return Object.keys(routeRules?.headers || {}).some(
+    (header) => header.toLowerCase() === "cache-control"
+  );
 }
