@@ -3,13 +3,10 @@ import type { H3Event } from "h3";
 import { getRequestHeader, splitCookiesString } from "h3";
 import { useNitroApp } from "./app";
 
-const METHOD_WITH_BODY_RE = /post|put|patch/i;
+export { requestHasBody } from "./node-request";
+
 const TEXT_MIME_RE = /application\/text|text\/html/;
 const JSON_MIME_RE = /application\/json/;
-
-export function requestHasBody(request: globalThis.Request): boolean {
-  return METHOD_WITH_BODY_RE.test(request.method);
-}
 
 export async function useRequestBody(
   request: globalThis.Request

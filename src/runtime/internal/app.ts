@@ -28,6 +28,7 @@ import {
 import { cachedEventHandler } from "./cache";
 import { useRuntimeConfig } from "./config";
 import { nitroAsyncContext } from "./context";
+import { normalizeNodeRequest } from "./node-request";
 import { createRouteRulesHandler, getRouteCacheRule } from "./route-rules";
 import { normalizeFetchResponse } from "./utils";
 
@@ -134,10 +135,14 @@ function createNitroApp(): NitroApp {
   });
 
   // Create local fetch caller
+  // `node-mock-http` builds a mock `IncomingMessage` whose readable side is a
+  // stub; `normalizeNodeRequest` exposes the buffered body as a real stream.
   const nodeHandler = toNodeListener(h3App); // TODO: Update h3 v1 types
+  const normalizedNodeHandler: NodeRequestHandler = ((req, res) =>
+    (nodeHandler as any)(normalizeNodeRequest(req), res)) as NodeRequestHandler;
   const localCall = (aRequest: AbstractRequest) =>
     callNodeRequestHandler(
-      nodeHandler as unknown as NodeRequestHandler,
+      normalizedNodeHandler as unknown as NodeRequestHandler,
       aRequest
     );
   const localFetch: typeof fetch = (input, init) => {
@@ -145,7 +150,7 @@ function createNitroApp(): NitroApp {
       return globalThis.fetch(input, init);
     }
     return fetchNodeRequestHandler(
-      nodeHandler as unknown as NodeRequestHandler,
+      normalizedNodeHandler as unknown as NodeRequestHandler,
       input as string /* TODO */,
       init
     ).then((response) => normalizeFetchResponse(response));
