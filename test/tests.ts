@@ -1,4 +1,4 @@
-import { promises as fsp } from "node:fs";
+import { promises as fsp, statSync } from "node:fs";
 import type { RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { type DateString, formatDate } from "compatx";
@@ -16,7 +16,7 @@ import {
 } from "nitropack/core";
 import type { Nitro, NitroConfig } from "nitropack/types";
 import { type FetchOptions, fetch } from "ofetch";
-import { join, resolve } from "pathe";
+import { isAbsolute, join, resolve } from "pathe";
 import { isWindows, nodeMajorVersion } from "std-env";
 import { joinURL } from "ufo";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -468,6 +468,11 @@ export function testNitro(
       expect(status).toBe(200);
       expect(data.testFile).toMatch(/[/\\]test.txt$/);
       expect(data.hasEnv).toBe(true);
+      // `import.meta.url` in a non-entry chunk is a file URL of that chunk (nitrojs/nitro#5199),
+      // so a top-level `fileURLToPath(import.meta.url)` resolves to an existing directory
+      // (it threw `ERR_INVALID_FILE_URL_PATH` on Windows with the old placeholder).
+      expect(isAbsolute(data.pluginDir)).toBe(true);
+      expect(statSync(data.pluginDir).isDirectory()).toBe(true);
     }
   );
 
