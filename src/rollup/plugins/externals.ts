@@ -12,7 +12,15 @@ import { consola } from "consola";
 import { resolveModuleURL } from "exsolve";
 import { isDirectory } from "nitropack/kit";
 import type { NodeExternalsOptions } from "nitropack/types";
-import { dirname, isAbsolute, join, normalize, relative, resolve } from "pathe";
+import {
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  posix,
+  relative,
+  resolve,
+} from "pathe";
 import type { PackageJson } from "pkg-types";
 import { readPackageJSON, writePackageJSON } from "pkg-types";
 import type { Plugin } from "rollup";
@@ -359,11 +367,13 @@ export function externals(opts: NodeExternalsOptions): Plugin {
         const pkgPath = _pkgPath || pkg.name;
 
         // Copy files
+        const copiedSubpaths = new Set<string>();
         for (const src of pkg.versions[version].files) {
           const { subpath } = parseNodeModulePath(src);
           if (!subpath) {
             continue;
           }
+          copiedSubpaths.add(normalizeExportSubpath(subpath));
           const dst = join(opts.outDir, "node_modules", pkgPath, subpath);
           await fsp.mkdir(dirname(dst), { recursive: true });
           await fsp.copyFile(src, dst);
@@ -373,8 +383,8 @@ export function externals(opts: NodeExternalsOptions): Plugin {
         }
 
         // Copy package.json
-        const pkgJSON = pkg.versions[version].pkgJSON;
-        applyProductionCondition(pkgJSON.exports);
+        const pkgJSON = structuredClone(pkg.versions[version].pkgJSON);
+        applyProductionCondition(pkgJSON.exports, copiedSubpaths);
         const pkgJSONPath = join(
           opts.outDir,
           "node_modules",
@@ -570,7 +580,81 @@ export function findPackageParents(
   return parentPkgs;
 }
 
-export function applyProductionCondition(exports: PackageJson["exports"]) {
+function normalizeExportSubpath(subpath: string): string {
+  const posixPath = posix.normalize(subpath.replace(/\\/g, "/"));
+  return "./" + posixPath.replace(/^(?:\.?\/)+/, "");
+}
+
+function isCopiedSubpath(
+  target: string,
+  copiedSubpaths: ReadonlySet<string>
+): boolean {
+  if (!target.startsWith("./")) {
+    return true;
+  }
+  const normalized = normalizeExportSubpath(target);
+  if (!normalized.includes("*")) {
+    return copiedSubpaths.has(normalized);
+  }
+  const wildcard = new RegExp(
+    "^" +
+      normalized
+        .split("*")
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join(".*") +
+      "$"
+  );
+  for (const copied of copiedSubpaths) {
+    if (wildcard.test(copied)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function filterCopiedExportTarget(
+  target: unknown,
+  copiedSubpaths?: ReadonlySet<string>
+): unknown {
+  if (!copiedSubpaths || target === null) {
+    return target;
+  }
+  if (typeof target === "string") {
+    return isCopiedSubpath(target, copiedSubpaths) ? target : undefined;
+  }
+  if (Array.isArray(target)) {
+    const kept = target
+      .map((item) => filterCopiedExportTarget(item, copiedSubpaths))
+      .filter((item) => item !== undefined);
+    return kept.length > 0 ? kept : undefined;
+  }
+  if (typeof target === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(target)) {
+      const kept = filterCopiedExportTarget(v, copiedSubpaths);
+      if (kept !== undefined) {
+        out[k] = kept;
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+  return undefined;
+}
+
+export function applyProductionCondition(
+  exports: PackageJson["exports"],
+  copiedSubpaths?: ReadonlySet<string>
+) {
+  const normalizedCopied = copiedSubpaths
+    ? new Set(Array.from(copiedSubpaths, normalizeExportSubpath))
+    : undefined;
+  applyProductionConditionNormalized(exports, normalizedCopied);
+}
+
+function applyProductionConditionNormalized(
+  exports: PackageJson["exports"],
+  copiedSubpaths?: ReadonlySet<string>
+) {
   if (
     !exports ||
     typeof exports === "string" ||
@@ -578,15 +662,40 @@ export function applyProductionCondition(exports: PackageJson["exports"]) {
   ) {
     return;
   }
-  if ("production" in exports) {
+  if ("production" in exports && exports.production) {
+    // Only override fallback keys that come after "production" in condition order:
+    // conditions before "production" were resolved first and their production targets were not traced.
+    const keys = Object.keys(exports);
+    const prodIdx = keys.indexOf("production");
+    const precedingKeys = new Set(keys.slice(0, prodIdx));
     if (typeof exports.production === "string") {
-      exports.default = exports.production;
-    } else {
-      Object.assign(exports, exports.production);
+      const target = filterCopiedExportTarget(
+        exports.production,
+        copiedSubpaths
+      );
+      if (!precedingKeys.has("default") && typeof target === "string") {
+        exports.default = target;
+      }
+    } else if (
+      typeof exports.production === "object" &&
+      !Array.isArray(exports.production)
+    ) {
+      for (const [k, v] of Object.entries(exports.production)) {
+        if (precedingKeys.has(k)) {
+          continue;
+        }
+        const filtered = filterCopiedExportTarget(v, copiedSubpaths);
+        if (filtered !== undefined) {
+          (exports as Record<string, unknown>)[k] = filtered;
+        }
+      }
     }
   }
   for (const key in exports) {
-    applyProductionCondition(exports[key as keyof typeof exports]);
+    applyProductionConditionNormalized(
+      exports[key as keyof typeof exports],
+      copiedSubpaths
+    );
   }
 }
 
