@@ -493,6 +493,7 @@ export const plugins = [
             base: "/",
             processCwd: nitro.options.rootDir,
             exportsOnly: true,
+            moduleSyncCatchall: true,
           },
           traceAlias: {
             "h3-nightly": "h3",

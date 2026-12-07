@@ -193,6 +193,97 @@ describe("externals:applyProductionCondition", () => {
       expect(t.in).toEqual(t.out);
     });
   }
+
+  it("does not overwrite conditions that precede production in export order", () => {
+    const exportsObj = {
+      ".": {
+        import: "./dist/es.js",
+        production: {
+          import: "./dist/es.min.js",
+          default: "./dist/prod-default.js",
+        },
+        default: "./dist/default.js",
+      },
+    };
+    applyProductionCondition(
+      exportsObj as any,
+      new Set(["./dist/es.js", "./dist/prod-default.js"])
+    );
+    expect(exportsObj).toEqual({
+      ".": {
+        // import preceded production so Node/nft resolved it first and did not trace es.min.js
+        import: "./dist/es.js",
+        production: {
+          import: "./dist/es.min.js",
+          default: "./dist/prod-default.js",
+        },
+        default: "./dist/prod-default.js",
+      },
+    });
+  });
+
+  it("handles windows subpaths, wildcards, nested objects, and array fallbacks safely", () => {
+    const exportsObj = {
+      ".": {
+        production: {
+          import: {
+            node: "./dist/prod/node.mjs",
+            default: "./dist/prod/missing.mjs",
+          },
+          require: ["./dist/prod/missing.cjs", "./dist/prod/fallback.cjs"],
+        },
+        import: "./dist/dev.mjs",
+        require: "./dist/dev.cjs",
+      },
+      "./chunks/*": {
+        production: "./dist/prod/chunks/*.mjs",
+        default: "./dist/dev/chunks/*.mjs",
+      },
+      "./uncopied/*": {
+        production: "./dist/uncopied/*.mjs",
+        default: "./dist/dev/uncopied/*.mjs",
+      },
+    };
+    applyProductionCondition(
+      exportsObj as any,
+      new Set([
+        "\\dist\\./prod\\node.mjs",
+        "./dist/prod/fallback.cjs",
+        "./dist/prod/chunks/a.mjs",
+      ])
+    );
+    expect(exportsObj["."].import).toEqual({ node: "./dist/prod/node.mjs" });
+    expect(exportsObj["."].require).toEqual(["./dist/prod/fallback.cjs"]);
+    expect(exportsObj["./chunks/*"].default).toBe("./dist/prod/chunks/*.mjs");
+    expect(exportsObj["./uncopied/*"].default).toBe(
+      "./dist/dev/uncopied/*.mjs"
+    );
+  });
+
+  it("skips promoting production targets whose files were not copied", () => {
+    const exportsObj = {
+      ".": {
+        production: {
+          import: "./dist/prod.mjs",
+          require: "./dist/prod.cjs",
+        },
+        import: "./dist/dev.mjs",
+        require: "./dist/dev.cjs",
+      },
+    };
+    applyProductionCondition(exportsObj as any, new Set(["./dist/prod.mjs"]));
+    expect(exportsObj).toEqual({
+      ".": {
+        production: {
+          import: "./dist/prod.mjs",
+          require: "./dist/prod.cjs",
+        },
+        import: "./dist/prod.mjs",
+        // require stays untouched because ./dist/prod.cjs was not copied
+        require: "./dist/dev.cjs",
+      },
+    });
+  });
 });
 
 describe("externals:findPackageParents", () => {
@@ -418,5 +509,111 @@ describe("externals:buildEnd", () => {
         );
       },
     });
+  });
+
+  it("does not point written exports at uncopied production files and supports module-sync catchall", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "nitro-externals-exports-"))
+    );
+    try {
+      const writeJson = async (rel: string, data: unknown) => {
+        await mkdir(join(root, rel, ".."), { recursive: true });
+        await writeFile(join(root, rel), JSON.stringify(data, null, 2));
+      };
+      const writeSrc = async (rel: string, code: string) => {
+        await mkdir(join(root, rel, ".."), { recursive: true });
+        await writeFile(join(root, rel), code);
+      };
+
+      // Case A: "import" appears before "production" (e.g. @zedux/react), so es.min.js is not traced.
+      await writeJson("node_modules/pkg-order/package.json", {
+        name: "pkg-order",
+        version: "1.0.0",
+        type: "module",
+        exports: {
+          ".": {
+            import: "./dist/es.mjs",
+            production: {
+              import: "./dist/es.min.mjs",
+            },
+          },
+        },
+      });
+      await writeSrc("node_modules/pkg-order/dist/es.mjs", "export default 1;");
+      await writeSrc(
+        "node_modules/pkg-order/dist/es.min.mjs",
+        "export default 2;"
+      );
+
+      // Case B: module-sync condition traced when moduleSyncCatchall is enabled.
+      await writeJson("node_modules/pkg-sync/package.json", {
+        name: "pkg-sync",
+        version: "1.0.0",
+        type: "module",
+        exports: {
+          ".": {
+            "module-sync": "./dist/sync.mjs",
+            import: "./dist/esm.mjs",
+          },
+        },
+      });
+      await writeSrc(
+        "node_modules/pkg-sync/dist/sync.mjs",
+        "export const s = 1;"
+      );
+      await writeSrc(
+        "node_modules/pkg-sync/dist/esm.mjs",
+        "export const e = 1;"
+      );
+
+      await writeSrc("entry.mjs", `import "pkg-order";\nimport "pkg-sync";\n`);
+
+      const outDir = join(root, "out");
+      const plugin = externals({
+        outDir,
+        rootDir: root,
+        moduleDirectories: [],
+        traceInclude: [join(root, "entry.mjs")],
+        exportConditions: ["node", "import", "default"],
+        traceOptions: {
+          base: "/",
+          processCwd: root,
+          exportsOnly: true,
+          moduleSyncCatchall: true,
+        },
+      });
+      await (plugin.buildEnd as any).call({
+        resolve: async (id: string) => ({ id }),
+      });
+
+      const orderPkg = JSON.parse(
+        await readFile(
+          join(outDir, "node_modules/pkg-order/package.json"),
+          "utf8"
+        )
+      );
+      expect(orderPkg.exports["."].import).toBe("./dist/es.mjs");
+
+      const copiedSync = await readFile(
+        join(outDir, "node_modules/pkg-sync/dist/sync.mjs"),
+        "utf8"
+      );
+      expect(copiedSync).toContain("export const s = 1");
+      const copiedEsm = await readFile(
+        join(outDir, "node_modules/pkg-sync/dist/esm.mjs"),
+        "utf8"
+      );
+      expect(copiedEsm).toContain("export const e = 1");
+      const syncPkg = JSON.parse(
+        await readFile(
+          join(outDir, "node_modules/pkg-sync/package.json"),
+          "utf8"
+        )
+      );
+      expect(syncPkg.exports["."]["module-sync"]).toBe("./dist/sync.mjs");
+      expect(syncPkg.exports["."].import).toBe("./dist/esm.mjs");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
