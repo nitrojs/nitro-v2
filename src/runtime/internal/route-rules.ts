@@ -73,10 +73,11 @@ export function createRouteRulesHandler(ctx: {
     }
     // Apply redirect options
     if (routeRules.redirect) {
+      const stripBase = (routeRules.redirect as any)._redirectStripBase;
       const target = resolveRedirectTarget(
-        event.path,
+        getRulePath(event, stripBase),
         routeRules.redirect.to,
-        (routeRules.redirect as any)._redirectStripBase
+        stripBase
       );
       if (target === undefined) {
         throw createError({ statusCode: 400 });
@@ -110,9 +111,9 @@ function resolveRuleTarget(
     return to;
   }
   const targetBase = to.slice(0, -3);
-  let targetPath = event.path;
+  let targetPath = getRulePath(event, stripBase);
   if (stripBase) {
-    if (!isPathInScope(event.path.split("?")[0], stripBase)) {
+    if (!isPathInScope(targetPath.split("?")[0], stripBase)) {
       throw createError({ statusCode: 400 });
     }
     targetPath = withoutBase(targetPath, stripBase);
@@ -125,6 +126,14 @@ function resolveRuleTarget(
     throw createError({ statusCode: 400 });
   }
   return target;
+}
+
+// The strip base comes from the rule key, which has no `app.baseURL`, while
+// `event.path` still has it in the route rules handler (nitrojs/nitro-v2#2)
+function getRulePath(event: H3Event, stripBase: string | undefined): string {
+  return stripBase
+    ? withoutBase(event.path, useRuntimeConfig().app.baseURL)
+    : event.path;
 }
 
 // Request path that route rules are matched against (without base and query).
