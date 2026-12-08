@@ -9,6 +9,7 @@ import {
   writeCFRoutes,
   writeCFHeaders,
   writeCFPagesRedirects,
+  moveCFRedirects,
 } from "./utils";
 
 import cfLegacyPresets from "./preset-legacy";
@@ -181,7 +182,13 @@ const cloudflareModule = defineNitroPreset(
       },
       async compiled(nitro: Nitro) {
         await writeWranglerConfig(nitro, "module");
-        await writeCFHeaders(nitro, "public");
+        if (nitro.options.cloudflare?.deployConfig) {
+          await writeCFHeaders(nitro, "assets");
+          await moveCFRedirects(nitro);
+        } else {
+          // Wrangler commands use `--assets {{ output.publicDir }}`
+          await writeCFHeaders(nitro, "public");
+        }
 
         await writeFile(
           resolve(nitro.options.output.dir, "package.json"),

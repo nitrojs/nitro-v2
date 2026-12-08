@@ -2,7 +2,7 @@ import type { Nitro } from "nitropack/types";
 import type { Plugin } from "rollup";
 import type { WranglerConfig, CloudflarePagesRoutes } from "./types";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { writeFile } from "nitropack/kit";
 import { parseTOML, parseJSONC } from "confbox";
 import { readGitConfig, readPackageJSON, findNearestFile } from "pkg-types";
@@ -110,14 +110,18 @@ function comparePaths(a: string, b: string) {
 
 export async function writeCFHeaders(
   nitro: Nitro,
-  outdir: "public" | "output"
+  outdir: "public" | "output" | "assets"
 ) {
-  const headersPath = join(
-    outdir === "public"
-      ? nitro.options.output.publicDir
-      : nitro.options.output.dir,
+  const userHeadersPath = join(
+    outdir === "output"
+      ? nitro.options.output.dir
+      : nitro.options.output.publicDir,
     "_headers"
   );
+  const headersPath =
+    outdir === "assets"
+      ? join(getCFAssetsDir(nitro), "_headers")
+      : userHeadersPath;
   const contents = [];
 
   const rules = Object.entries(nitro.options.routeRules).sort(
@@ -137,8 +141,11 @@ export async function writeCFHeaders(
     contents.push(headers);
   }
 
-  if (existsSync(headersPath)) {
-    const currentHeaders = await readFile(headersPath, "utf8");
+  if (existsSync(userHeadersPath)) {
+    const currentHeaders = await readFile(userHeadersPath, "utf8");
+    if (userHeadersPath !== headersPath) {
+      await rename(userHeadersPath, headersPath);
+    }
     if (/^\/\* /m.test(currentHeaders)) {
       nitro.logger.info(
         "Not adding Nitro fallback to `_headers` (as an existing fallback was found)."
@@ -152,6 +159,21 @@ export async function writeCFHeaders(
   }
 
   await writeFile(headersPath, contents.join("\n"), nitro.logger);
+}
+
+export async function moveCFRedirects(nitro: Nitro) {
+  const source = join(nitro.options.output.publicDir, "_redirects");
+  const target = join(getCFAssetsDir(nitro), "_redirects");
+  if (source !== target && existsSync(source)) {
+    await rename(source, target);
+  }
+}
+
+function getCFAssetsDir(nitro: Nitro) {
+  return resolve(
+    nitro.options.output.publicDir,
+    "../".repeat(nitro.options.baseURL.split("/").filter(Boolean).length)
+  );
 }
 
 export async function writeCFPagesRedirects(nitro: Nitro) {
@@ -305,13 +327,7 @@ export async function writeWranglerConfig(
     );
   } else {
     // Modules
-    const assetsDirectory = relative(
-      wranglerConfigDir,
-      resolve(
-        nitro.options.output.publicDir,
-        "../".repeat(nitro.options.baseURL.split("/").filter(Boolean).length)
-      )
-    );
+    const assetsDirectory = relative(wranglerConfigDir, getCFAssetsDir(nitro));
     if (nitro.options.static) {
       // Static build: no worker entry, deploy as pure static assets
       // https://developers.cloudflare.com/workers/static-assets/
