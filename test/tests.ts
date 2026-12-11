@@ -468,6 +468,9 @@ export function testNitro(
       expect(status).toBe(200);
       expect(data.testFile).toMatch(/[/\\]test.txt$/);
       expect(data.hasEnv).toBe(true);
+      if (ctx.nitro!.options.node) {
+        expect(data.urlOnLoad).toMatch(/^file:\/\/.+\.mjs$/);
+      }
     }
   );
 

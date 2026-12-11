@@ -14,10 +14,11 @@ export function importMeta(nitro: Nitro): Plugin {
       ) {
         return;
       }
-      const url =
-        nitro.options.node && isEntry && !code.includes("ROLLUP_NO_REPLACE")
-          ? "_import_meta_url_"
-          : '"file:///_entry.js"';
+      // Chunks with `ROLLUP_NO_REPLACE` are skipped by the replace plugin
+      const nodeUrl = code.includes("ROLLUP_NO_REPLACE")
+        ? "import.meta.url"
+        : "_import_meta_url_";
+      const url = nitro.options.node ? nodeUrl : '"file:///_entry.js"';
       const envImport = nitro.options.node
         ? "import process from 'node:process';"
         : "";
