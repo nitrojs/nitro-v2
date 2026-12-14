@@ -1,5 +1,5 @@
 // @ts-ignore
-import init, { sum } from "unwasm/examples/sum.wasm";
+import init, { sum } from "./sum.wasm";
 
 export default defineLazyEventHandler(async () => {
   await init();
