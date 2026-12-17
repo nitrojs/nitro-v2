@@ -1,4 +1,4 @@
-import { extname } from "pathe";
+import { dirname, extname, relative } from "pathe";
 import type { Plugin, RenderedChunk } from "rollup";
 
 interface TimingOptions {
@@ -10,7 +10,13 @@ const TIMING = "globalThis.__timing__";
 const iife = (code: string) =>
   `(function() { ${code.trim()} })();`.replace(/\n/g, "");
 
-const HELPERIMPORT = "import './timing.js';";
+const HELPER_FILE = "timing.js";
+
+// The helper is emitted at the output root, entry chunks can live deeper
+const helperImport = (chunkFileName: string) => {
+  const path = relative(dirname(chunkFileName), HELPER_FILE);
+  return `import '${path.startsWith(".") ? path : "./" + path}';`;
+};
 
 export function timing(opts: TimingOptions = {}): Plugin {
   const HELPER_DEBUG = opts.silent
@@ -32,7 +38,7 @@ export function timing(opts: TimingOptions = {}): Plugin {
     generateBundle() {
       this.emitFile({
         type: "asset",
-        fileName: "timing.js",
+        fileName: HELPER_FILE,
         source: HELPER,
       });
     },
@@ -42,7 +48,7 @@ export function timing(opts: TimingOptions = {}): Plugin {
       const logName = name === "index" ? "Nitro Start" : "Load " + name;
       return {
         code:
-          (chunk.isEntry ? HELPERIMPORT : "") +
+          (chunk.isEntry ? helperImport(chunk.fileName) : "") +
           `${TIMING}.logStart('${logName}');` +
           code +
           `;${TIMING}.logEnd('${logName}');`,
