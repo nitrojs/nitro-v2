@@ -463,7 +463,7 @@ export function defineCachedEventHandler<
     event.context.cache = {
       options: _opts,
     };
-    const body = (await handler(event)) || _resSendBody;
+    const body = (await handler(event)) ?? _resSendBody;
 
     // Collect cacheable headers
     const headers = event.node.res.getHeaders();

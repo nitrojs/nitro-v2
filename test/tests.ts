@@ -899,6 +899,23 @@ export function testNitro(
         expect(b.data.rand).not.toBe(a.data.rand);
       }
     );
+
+    it.skipIf(ctx.isIsolated)(
+      "should keep falsy handler return values in the cached response",
+      async () => {
+        for (const [kind, expected] of [
+          ["false", false],
+          ["zero", 0],
+          ["empty", ""],
+        ] as const) {
+          const result = await callHandler({
+            url: `/api/cache/falsy?kind=${kind}`,
+          });
+          expect(result.status).toBe(200);
+          expect(result.data).toBe(expected);
+        }
+      }
+    );
   });
 
   describe("scanned files", () => {
