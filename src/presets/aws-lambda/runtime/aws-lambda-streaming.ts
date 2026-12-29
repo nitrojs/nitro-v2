@@ -35,7 +35,7 @@ export const handler = awslambda.streamifyResponse(
       method,
       query,
       body: event.isBase64Encoded
-        ? Buffer.from(event.body || "", "base64").toString("utf8")
+        ? Buffer.from(event.body || "", "base64")
         : event.body,
     });
 
