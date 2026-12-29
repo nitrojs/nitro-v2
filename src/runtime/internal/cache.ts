@@ -50,6 +50,8 @@ export function defineCachedFunction<T, ArgsT extends unknown[] = any[]>(
   const pending: { [key: string]: Promise<T> } = {};
   // Settled resolutions kept in `pending` while their storage write is in flight
   const heldUntil = new WeakMap<Promise<T>, number>();
+  // Resolutions that have settled (fulfilled or rejected)
+  const settled = new WeakSet<Promise<T>>();
 
   // Normalize cache params
   const group = opts.group || "nitro/functions";
@@ -122,7 +124,13 @@ export function defineCachedFunction<T, ArgsT extends unknown[] = any[]>(
         }
         // Always a new promise (even if `resolver` returns a shared one) so
         // `heldUntil` and `release` only ever match this resolution
-        pending[key] = (async () => resolver())();
+        const resolution = (async () => resolver())();
+        // Attached before any waiter, so it runs before their reactions to a real settlement.
+        const settle = () => {
+          settled.add(resolution);
+        };
+        resolution.then(settle, settle);
+        pending[key] = resolution;
       }
 
       const current = pending[key];
@@ -136,6 +144,12 @@ export function defineCachedFunction<T, ArgsT extends unknown[] = any[]>(
       try {
         entry.value = await current;
       } catch (error) {
+        // The host rejected this await, not the resolution: the request that
+        // started it ended first (Cloudflare Workers). Take the key over.
+        if (isPending && !settled.has(current)) {
+          release();
+          return _resolve();
+        }
         // Make sure entries that reject get removed.
         if (!isPending) {
           release();
@@ -209,6 +223,10 @@ export function defineCachedFunction<T, ArgsT extends unknown[] = any[]>(
     const _resolvePromise = expired ? _resolve() : Promise.resolve();
 
     if (entry.value === undefined) {
+      if (expired && event && event.waitUntil) {
+        // Owned as well as awaited: a disconnect must not cancel work that followers share.
+        event.waitUntil(_resolvePromise.catch(() => {}));
+      }
       await _resolvePromise;
     } else if (expired && event && event.waitUntil) {
       event.waitUntil(_resolvePromise);

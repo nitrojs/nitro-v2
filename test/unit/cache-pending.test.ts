@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { H3Event } from "h3";
 
 const { storage } = vi.hoisted(() => {
   const data = new Map<string, unknown>();
@@ -228,5 +229,90 @@ describe("cache: pending resolution while storage write is in flight", () => {
     storage.data.clear();
     expect(await fn()).toBe("shared");
     expect(calls).toBe(2);
+  });
+});
+
+// Backport of unjs/ocache#119
+describe("cache: pending resolution whose request ended (workerd)", () => {
+  beforeEach(() => {
+    storage.data.clear();
+    storage.writes.length = 0;
+    storage.hold = false;
+  });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  // Minimal event: `defineCachedFunction` only uses `isEvent()` and `waitUntil`
+  function fakeEvent(registered: Promise<unknown>[]) {
+    return {
+      __is_event__: true,
+      waitUntil: (promise: Promise<unknown>) => void registered.push(promise),
+    } as unknown as H3Event;
+  }
+
+  it.each([
+    "upstream 502",
+    // Detection is by settlement, never by message: a function that fails with this is a failure.
+    "This promise was created by a request that has since ended, so it can never settle.",
+  ])("shares a settled failure without retrying it: %s", async (message) => {
+    const failing = deferred<string>();
+    const resolver = vi.fn(() => failing.promise);
+    const fn = defineCachedFunction(resolver, {
+      name: "orphanShared",
+      maxAge: 10,
+      getKey: () => "k",
+    });
+
+    const leader = fn();
+    const followers = [fn(), fn()];
+    failing.reject(new Error(message));
+
+    await expect(leader).rejects.toThrow(message);
+    for (const follower of followers) {
+      await expect(follower).rejects.toThrow(message);
+    }
+    expect(resolver).toHaveBeenCalledOnce();
+  });
+
+  it("hands a miss to waitUntil before it settles, so a disconnect cannot cancel it", async () => {
+    const upstream = deferred<string>();
+    const registered: Promise<unknown>[] = [];
+    const fn = defineCachedFunction((_event: H3Event) => upstream.promise, {
+      name: "orphanMissOwned",
+      maxAge: 10,
+      getKey: () => "k",
+    });
+
+    const call = fn(fakeEvent(registered));
+    await vi.waitFor(() => expect(registered).toHaveLength(1));
+    upstream.resolve("fresh");
+
+    expect(await call).toBe("fresh");
+  });
+
+  it("a miss handed to waitUntil does not leave an unhandled rejection", async () => {
+    const registered: Promise<unknown>[] = [];
+    const fn = defineCachedFunction(
+      (_event: H3Event) => {
+        throw new Error("boom");
+      },
+      {
+        name: "orphanMissReject",
+        maxAge: 10,
+        getKey: () => "k",
+      }
+    );
+
+    await expect(fn(fakeEvent(registered))).rejects.toThrow("boom");
+    expect(registered).toHaveLength(1);
+    await expect(Promise.all(registered)).resolves.toEqual([undefined]);
   });
 });
