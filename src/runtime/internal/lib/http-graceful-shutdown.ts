@@ -9,8 +9,6 @@
 // https://github.com/sebhildebrandt/http-graceful-shutdown/blob/master/lib/index.js
 // =============================================================================
 
-import http from "node:http";
-
 const debug = (...args: unknown[]) => {};
 
 /**
@@ -103,10 +101,10 @@ function GracefulShutdown(server, opts) {
   function destroy(socket, force = false) {
     if ((socket._isIdle && isShuttingDown) || force) {
       socket.destroy();
-      if (socket.server instanceof http.Server) {
-        delete connections[socket._connectionId];
-      } else {
+      if (socket.encrypted) {
         delete secureConnections[socket._connectionId];
+      } else {
+        delete connections[socket._connectionId];
       }
     }
   }
@@ -183,6 +181,10 @@ function GracefulShutdown(server, opts) {
   });
 
   server.on("secureConnection", (socket) => {
+    // Requests run on the TLS socket, so its raw socket must not count as idle
+    if (socket._parent) {
+      delete connections[socket._parent._connectionId];
+    }
     if (isShuttingDown) {
       socket.destroy();
     } else {
