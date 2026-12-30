@@ -87,7 +87,7 @@
     "nitro": "jiti ./src/cli/index.ts",
     "node-ts": "node --disable-warning=ExperimentalWarning --experimental-strip-types",
     "prepack": "pnpm build",
-    "release": "pnpm test && pnpm build && changelogen --release && git push --follow-tags && pnpm publish",
+    "release": "pnpm test && changelogen --release && pnpm build && pnpm node-ts scripts/check-release-version.ts && git push --follow-tags && pnpm publish",
     "stub": "unbuild --stub",
     "test": "pnpm lint && pnpm vitest run",
     "test:fixture:types": "pnpm stub && jiti ./test/scripts/gen-fixture-types.ts && cd test/fixture && tsc --noEmit",
