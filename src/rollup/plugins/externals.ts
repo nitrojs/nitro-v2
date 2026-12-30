@@ -115,6 +115,12 @@ export function externals(opts: NodeExternalsOptions): Plugin {
         return null;
       }
 
+      // node-resolve asks again with the resolved file. Externalizing it
+      // here would leave the original relative request in the bundle.
+      if (options.custom?.["node-resolve"]?.resolved) {
+        return null;
+      }
+
       // Skip relative paths
       if (originalId.startsWith(".")) {
         return null;
