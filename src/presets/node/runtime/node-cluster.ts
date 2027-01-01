@@ -25,11 +25,19 @@ function runMaster() {
   // Graceful shutdown
   const shutdownConfig = getGracefulShutdownConfig();
   if (!shutdownConfig.disabled) {
-    async function onShutdown() {
+    async function onShutdown(signal: NodeJS.Signals) {
       if (isShuttingDown) {
         return;
       }
       isShuttingDown = true;
+      // Forward the signal to the workers: only the primary receives it
+      // (e.g. `docker stop` / Kubernetes), and without this they keep
+      // serving until the timeout and never run their `close` hooks.
+      for (const worker of Object.values(cluster.workers || {})) {
+        if (worker && !worker.isDead()) {
+          worker.process.kill(signal);
+        }
+      }
       await new Promise<void>((resolve) => {
         const timeout = setTimeout(() => {
           console.warn("Timeout reached for graceful shutdown. Forcing exit.");
